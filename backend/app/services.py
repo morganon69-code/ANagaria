@@ -111,6 +111,19 @@ def version_data(db: Session, config_id: str, version: int) -> dict:
     return row.data
 
 
+HISTORY_LIMIT = 200
+
+
+def version_history(db: Session, config_id: str) -> list[dict]:
+    """The first version and the latest ones, oldest first. Read only, and without who the author is."""
+    V = ConfigurationVersion
+    of_config = select(V).where(V.config_id == config_id)
+    rows = list(db.scalars(of_config.order_by(V.version.desc()).limit(HISTORY_LIMIT)))[::-1]
+    if rows and rows[0].version > 1:
+        rows = [*db.scalars(of_config.where(V.version == 1)), *rows]
+    return [{"version": r.version, "data": r.data, "source": r.source, "created_at": r.created_at.isoformat()} for r in rows]
+
+
 def store_quote(db: Session, config_id: str, version: int) -> Quote:
     """Persist an immutable quote snapshot for an exact design version. Refuses invalid or unpriced designs."""
     data = version_data(db, config_id, version)

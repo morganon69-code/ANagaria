@@ -5,7 +5,8 @@ import { renderPrice, renderStep, STEPS } from "./panel.js";
 import { suggestionsFor } from "./suggestions.js";
 import { announce, authModal, esc, LOGO, modal, money, mountA11y, specRows, specTable, toast } from "./ui.js";
 import { maybeStartTour, startTour } from "./tour.js";
-import { saveImage } from "./share-image.js";
+import { createTimeline } from "./history.js";
+import { saveBeforeAfter, saveImage } from "./share-image.js";
 import { Viewer } from "./viewer3d.js";
 
 const params = new URLSearchParams(location.search);
@@ -13,10 +14,16 @@ const $ = (sel) => document.querySelector(sel);
 const orderMode = auth.user?.role === "admin" && params.get("order") ? Number(params.get("order")) : null;
 
 let S = { view: null, options: null, step: Number(params.get("step")) || 1, visited: new Set([1]), selected: null,
-          mode: "wood", doorsOpen: true, clothes: true, night: false, order: null, materials: {} };
-const set = (patch) => { S = { ...S, ...patch }; render(); };
+          mode: "wood", doorsOpen: true, clothes: true, night: false, order: null, materials: {},
+          past: null };  // past: an earlier design shown by the time machine, display only
+const set = (patch) => {
+  const moved = S.past && patch.view && patch.view.version !== S.view.version;  // e.g. a late answer from Noa
+  S = { ...S, ...patch };
+  if (moved) { timeline.close({ focus: false }); toast("העיצוב התעדכן, וחזרנו לגרסה הנוכחית"); }
+  else render();
+};
 
-let viewer, chat, queue = Promise.resolve();
+let viewer, chat, timeline, queue = Promise.resolve();
 
 // ---------- server state ----------
 
@@ -55,15 +62,32 @@ async function start() {
     history.replaceState(null, "", `?${next}`);
   }
   const visited = new Set(view.version > 1 || params.get("step") ? [1, 2, 3, 4] : [1]);
-  viewer = new Viewer($(".stage"), { onCellClick: (cell) => set({ selected: cell, step: 2, visited: new Set([...S.visited, 2]) }) });
+  viewer = new Viewer($(".stage"), { onCellClick: (cell) => !S.past && set({ selected: cell, step: 2, visited: new Set([...S.visited, 2]) }) });
   viewer.setMaterials(options.materials);
   S = { ...S, options, view, visited, materials: Object.fromEntries(options.materials.map((m) => [m.code, m.name])) };
   chat = createChat($("#chat"), {
     getConfig: () => S.view, beforeSend: () => queue, onConfig: (view) => set({ view }), reload,
     selected: () => S.selected, suggestions,
   });
+  timeline = createTimeline($("#time"), {
+    load: loadHistory, show: showPast, materials: () => S.materials, carpenter: Boolean(orderMode), opener: $("#time-btn"),
+    still: () => matchMedia("(prefers-reduced-motion: reduce)").matches || document.documentElement.classList.contains("a11y-calm"),
+    save: async (first, last) => {
+      const result = await saveBeforeAfter(viewer, S.view.id, first, last, S.materials, show3D);
+      if (result === "downloaded") toast("התמונה נשמרה");
+    },
+  });
   render();
   if (!orderMode && !view.locked) maybeStartTour();
+}
+
+async function loadHistory() {
+  await queue;
+  const load = () => api(`/configurations/${S.view.id}/versions`, { configId: S.view.id });
+  const versions = await load();
+  if (versions.at(-1)?.version === S.view.version) return versions;
+  await reload();  // changed from another device: the timeline must end at the design on screen
+  return load();
 }
 
 // ---------- rendering ----------
@@ -94,7 +118,21 @@ function announcePrice(quote) {
   lastTotal = total;
 }
 
+/** The 3D view of the current design, or of an earlier one without selection and problem marks. */
+function show3D(past = S.past) {
+  viewer.update(past || S.view.data, S.options.constraints, { selected: past ? null : S.selected, mode: S.mode, doorsOpen: S.doorsOpen,
+    clothes: S.clothes, night: S.night, badCells: past ? [] : S.view.issues.filter((i) => i.cell != null).map((i) => [i.wall, i.cell]) });
+}
+
+function showPast(past) {
+  if (!past || !S.past) return set({ past });
+  S = { ...S, past };  // from one step to the next only the 3D view and its text change, so dragging stays smooth
+  show3D();
+  describe(S.view);
+}
+
 function describe(view) {
+  if (S.past) { $("#describe-body").innerHTML = `<p><strong>גרסה קודמת:</strong></p>${specTable(specRows(S.past, S.materials))}`; return; }
   const issues = view.issues.length ? `<p><strong>${view.issues.length} בעיות לתיקון:</strong> ${view.issues.map((i) => esc(i.message)).join(" · ")}</p>` : "";
   $("#describe-body").innerHTML = specTable(specRows(view.data, S.materials)) + issues;
 }
@@ -119,6 +157,11 @@ function render() {
   $("#panel").innerHTML = renderStep(step, { data: view.data, c: S.options.constraints, options: S.options, selected: S.selected,
     issues: view.issues, quote, materials: S.materials, locked, admin: auth.user?.role === "admin", orderMode, order: S.order });
   $("#price").innerHTML = renderPrice(quote, step);
+  // Looking at the past is read only: everything that edits, saves or sends the current design waits.
+  [".panel", "#chat", "#stepper", "#head-actions"].forEach((sel) => { $(sel).inert = Boolean(S.past); });
+  $("#issues").hidden = $("#photo-btn").disabled = $("#tour-btn").disabled = Boolean(S.past);
+  $("#time-btn").setAttribute("aria-disabled", String(view.version === 1));
+  $("#time-btn").title = view.version === 1 ? "נפתח אחרי השינוי הראשון בעיצוב" : "";
   $("#issues").innerHTML = view.issues.map((iss, i) => `<div class="issue-card"><p><strong>לא ניתן לייצר כך:</strong> ${esc(iss.message)}</p>
       ${iss.fix && !locked ? `<button class="btn primary sm" data-fix="${i}">${esc(iss.fix.label)}</button>` : ""}</div>`).join("");
   document.querySelectorAll("[data-mode]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.mode === S.mode)));
@@ -128,8 +171,7 @@ function render() {
   $("#light-btn").setAttribute("aria-pressed", String(S.night));
   $("#light-btn").disabled = lines;
   $(".stage").classList.toggle("night", S.night && !lines);
-  viewer.update(view.data, S.options.constraints, { selected: S.selected, mode: S.mode, doorsOpen: S.doorsOpen, clothes: S.clothes, night: S.night,
-    badCells: view.issues.filter((i) => i.cell != null).map((i) => [i.wall, i.cell]) });
+  show3D();
   describe(view);
   announcePrice(quote);
   chat.refresh();
@@ -268,7 +310,7 @@ const BUILD_END = { done: "ההרכבה הסתיימה", skip: "ההרכבה ד�
 $("#build-btn").addEventListener("click", () => {
   if (!viewer) return;
   if (viewer.assembling) return viewer.skipAssembly();
-  const btn = $("#build-btn"), caption = $("#build-stage"), walls = S.view.data.walls.length;
+  const btn = $("#build-btn"), caption = $("#build-stage"), walls = (S.past || S.view.data).walls.length;
   S = { ...S, doorsOpen: true };  // the assembly always ends with the doors open
   $("#doors-btn").textContent = "סגירת דלתות";
   btn.textContent = "דילוג";
@@ -297,6 +339,11 @@ $("#photo-btn").addEventListener("click", async (e) => {
     if (result === "downloaded") toast("התמונה נשמרה");
   } catch (err) { toast(err.message || "לא הצלחנו לשמור את התמונה"); }
   finally { btn.disabled = false; }
+});
+$("#time-btn").addEventListener("click", () => {
+  if (!timeline) return;
+  if (S.view.version === 1) return toast("מכונת הזמן נפתחת אחרי השינוי הראשון בעיצוב");
+  timeline.toggle();
 });
 $("#tour-btn").addEventListener("click", startTour);
 

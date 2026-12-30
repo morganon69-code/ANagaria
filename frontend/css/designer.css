@@ -39,7 +39,8 @@ body.designer { height: 100vh; overflow: hidden; display: grid; grid-template-ro
 .editor { border: 1px solid var(--ln); border-radius: var(--r-tile); padding: 14px; margin-top: 14px; display: grid; gap: 12px; }
 .editor .row { display: flex; justify-content: space-between; align-items: center; }
 
-.stage { flex: 1; position: relative; background: var(--stage); min-width: 0; container-type: inline-size; }
+.stage-col { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.stage { flex: 1; min-height: 0; position: relative; background: var(--stage); min-width: 0; container-type: inline-size; }
 .stage canvas { display: block; }
 /* Tools, then the text description below them however many rows the tools take. Gaps let drags reach the 3D view. */
 .stage-top { position: absolute; top: 14px; inset-inline: 14px; z-index: 3; display: grid; gap: 10px; justify-items: start; pointer-events: none; }
@@ -97,3 +98,13 @@ body.designer { height: 100vh; overflow: hidden; display: grid; grid-template-ro
 .voice-set { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 6px 14px; font-size: 14px; border-bottom: 1px solid var(--ln); }
 .voice-set select { min-height: 36px; font: inherit; font-size: 14px; border: 1px solid var(--ctl); border-radius: var(--r-btn); background: var(--bg); color: var(--ink); }
 .voice-set .switch { min-height: 36px; }
+
+/* Time machine: the timeline under the 3D view. What cannot be used while looking at the past is dimmed. */
+.time { border-top: 1px solid var(--ln); background: var(--bg); padding: 10px 14px; display: grid; gap: 6px; }
+.time[hidden], .time [hidden] { display: none; }
+.time-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.time-row input { flex: 1 1 100px; min-width: 0; min-height: 44px; accent-color: var(--gr); }
+.time-text { flex: 1 1 240px; margin: 0; min-height: 3.1em; font-size: 15px; }  /* two lines, so the 3D view keeps its size between steps */
+.time [aria-disabled="true"], #time-btn[aria-disabled="true"] { opacity: .5; cursor: not-allowed; }
+.panel[inert], .chat[inert], .stepper[inert], #head-actions[inert] { opacity: .45; }
+.panel[inert] .panel-foot > * { visibility: hidden; }  /* the current price does not belong to an earlier design */

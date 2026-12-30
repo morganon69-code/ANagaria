@@ -72,6 +72,13 @@ def read(config_id: str, user: User | None = Depends(optional_user), x_guest_tok
     return services.view(db, services.load_config(db, config_id, user, x_guest_token))
 
 
+@router.get("/configurations/{config_id}/versions")
+def versions(config_id: str, user: User | None = Depends(optional_user), x_guest_token: str | None = Header(default=None),
+             db: Session = Depends(get_db)):
+    """Design history for whoever may read the design. A share link is not such a credential."""
+    return services.version_history(db, services.load_config(db, config_id, user, x_guest_token).id)
+
+
 @router.patch("/configurations/{config_id}")
 def change(config_id: str, body: ChangeIn, user: User | None = Depends(optional_user),
            x_guest_token: str | None = Header(default=None), db: Session = Depends(get_db)):
