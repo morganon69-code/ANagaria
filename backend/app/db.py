@@ -2,7 +2,7 @@
 from datetime import datetime, timezone
 
 from sqlalchemy import (JSON, Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint,
-                        create_engine)
+                        create_engine, text)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 from . import settings
@@ -196,6 +196,47 @@ class AccessibilityRequest(Base):
     status: Mapped[str] = mapped_column(String(20), default="open")  # open | handled
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+# Roles behind Supabase's public Data API: a visitor with the publishable key, and a signed-in Supabase user.
+CLIENT_ROLES = ("anon", "authenticated")
+_ALL = {"r": "SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER", "S": "USAGE, SELECT, UPDATE"}
+
+
+def create_tables(bind=engine) -> None:
+    """Creates missing tables and closes them to direct access. One transaction, so no table is ever open in between."""
+    with bind.begin() as conn:
+        Base.metadata.create_all(conn)
+        if conn.dialect.name == "postgresql":
+            lock_down(conn)
+
+
+def lock_down(conn) -> None:
+    """Row Level Security with no policies on every table of the app, and no grants for the client roles.
+
+    Only the server reads and writes data. It connects as the owner of the tables, which RLS does not limit,
+    so permissions inside the API stay the server's job. Changes only what is still open: ALTER TABLE takes a full lock.
+    """
+    schema = conn.scalar(text("SELECT current_schema()"))
+    quote = conn.dialect.identifier_preparer.quote
+    roles = conn.scalars(text("SELECT rolname FROM pg_roles WHERE rolname = ANY(:r)"), {"r": list(CLIENT_ROLES)}).all()
+    objects = conn.execute(text(
+        "SELECT c.oid, c.relname, c.relkind::text, c.relrowsecurity FROM pg_class c "
+        "WHERE c.relnamespace = CAST(:s AS regnamespace) AND (c.relname = ANY(:t) OR c.oid IN ("
+        "  SELECT d.objid FROM pg_depend d JOIN pg_class t ON t.oid = d.refobjid "
+        "  WHERE d.classid = 'pg_class'::regclass AND t.relnamespace = c.relnamespace AND t.relname = ANY(:t))) "
+        "AND c.relkind IN ('r', 'S')"), {"s": quote(schema), "t": list(Base.metadata.tables)}).all()
+    missed = set(Base.metadata.tables) - {name for _, name, kind, _ in objects if kind == "r"}
+    if missed:  # e.g. they live in another schema of the search path: refuse to start rather than leave them open
+        raise RuntimeError(f"Tables not closed to direct access in schema {schema}: {', '.join(sorted(missed))}")
+    for oid, name, kind, has_rls in objects:
+        target = f"{quote(schema)}.{quote(name)}"
+        if kind == "r" and not has_rls:
+            conn.execute(text(f"ALTER TABLE {target} ENABLE ROW LEVEL SECURITY"))
+        check = "has_table_privilege" if kind == "r" else "has_sequence_privilege"
+        if any(conn.scalar(text(f"SELECT {check}(CAST(:r AS name), CAST(:o AS oid), :p)"), {"r": r, "o": oid, "p": _ALL[kind]}) for r in roles):
+            what = "TABLE" if kind == "r" else "SEQUENCE"
+            conn.execute(text(f"REVOKE ALL ON {what} {target} FROM PUBLIC, {', '.join(map(quote, roles))}"))
 
 
 def audit(db, actor_id: int | None, action: str, resource: str, **meta) -> None:

@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from . import domain, settings
-from .db import Base, CatalogModel, Material, RuleSet, SessionLocal, User, engine
+from .db import CatalogModel, Material, RuleSet, SessionLocal, User, create_tables
 from .rules import DEFAULTS
 from .security import hash_password
 
@@ -65,6 +65,6 @@ def _ensure_admin(db: Session) -> None:
 
 def bootstrap() -> None:
     # shortcut: create_all instead of migrations; switch to Alembic before the first production schema change
-    Base.metadata.create_all(engine)
+    create_tables()
     with SessionLocal() as db:
         run(db)

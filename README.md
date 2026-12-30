@@ -38,6 +38,20 @@ Noa's behaviour evals: `cd backend && .venv/Scripts/python -m tests.evals` (call
   the same mutation path. Tool results, not the model, decide whether something changed. Rate limited per IP.
 - **Voice** uses the browser's speech recognition/synthesis (he-IL) and the same agent endpoint.
 
+## Database access (RLS)
+
+The browser never talks to the database, only to the API. On Postgres the server closes its tables to Supabase's public
+Data API every time it starts (`db.lock_down`): Row Level Security is on with no policies, and the `anon` and
+`authenticated` roles have no grants. New tables are covered automatically.
+
+- The server must connect as the owner of the tables (on Supabase: `postgres`). RLS does not limit the owner, so it does
+  **not** catch a missing permission check in the API.
+- Only tables of `db.py` are covered. A table created by hand in Supabase needs its own RLS.
+- A table that the browser should read directly needs an explicit policy and grant, and `lock_down` must then skip it.
+
+Its tests need a Postgres and are skipped without one. They work in a schema of their own and remove it. CI runs them:
+`TEST_POSTGRES_URL=postgresql://USER:PASSWORD@localhost:5432/postgres python -m pytest -q tests/test_rls.py`
+
 ## Railway (D21)
 
 One project, two environments (`development` ← `dev` branch, `production` ← `main`), each with two services:
